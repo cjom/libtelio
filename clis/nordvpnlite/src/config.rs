@@ -128,6 +128,8 @@ pub struct NordVpnLiteConfig {
     /// Active tunnel health check with automatic exit node switching
     #[serde(default)]
     pub health_check: HealthCheckConfig,
+    #[serde(default)]
+    pub killswitch: bool,
 }
 
 impl NordVpnLiteConfig {
@@ -369,6 +371,7 @@ impl Default for NordVpnLiteConfig {
             enable_firewall: false,
             post_quantum: false,
             health_check: HealthCheckConfig::default(),
+            killswitch: false,
         }
     }
 }
@@ -545,6 +548,7 @@ mod tests {
             enable_firewall: false,
             post_quantum: false,
             health_check: HealthCheckConfig::default(),
+            killswitch: false,
         };
         {
             let json = r#"{
@@ -1465,5 +1469,33 @@ mod tests {
             nonexistent.exists(),
             "default config file should have been created"
         );
+    }
+
+    #[test]
+    fn test_config_killswitch() {
+        for killswitch in [true, false] {
+            let mut expected_config = NordVpnLiteConfig::default();
+            expected_config.killswitch = killswitch;
+
+            let json = format!(
+                r#"{{
+            "log_level": "Trace",
+            "log_file_path": "/var/log/nordvpnlite.log",
+            "auth_file_path": "/tmp/nordvpnlite-auth.json",
+            "adapter_type": "neptun",
+            "interface": {{
+                "name": "nlx",
+                "config_provider": "manual"
+            }},
+            "killswitch": {killswitch}
+            }}"#
+            );
+
+            assert_eq!(
+                expected_config,
+                serde_json::from_str(&json).unwrap(),
+                "Failed assertion for 'killswitch: {killswitch}'"
+            );
+        }
     }
 }

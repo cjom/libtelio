@@ -168,9 +168,11 @@ impl TelioContext {
             features.firewall = Some(Default::default());
         }
 
+        let killswitch = config.killswitch;
         let handle_event = move |event: Box<Event>| {
             if let Event::Node { body } = event.as_ref() {
-                if body.state == NodeState::Connected
+                if !killswitch
+                    && body.state == NodeState::Connected
                     && body.is_exit
                     && command_tx
                         .blocking_send(TelioTaskCmd::SetExitRoutes(body.public_key))
@@ -310,6 +312,26 @@ impl TelioContext {
             }
         }
     }
+
+    /// Set exit routes based on a pre-configured exit node. If interface configuration
+    /// is set to manual, this function is essentially a no-op.
+    ///
+    /// # Parameters
+    /// - `pubkey`: if provided, exit routes will only be set if it matches the public key of the
+    ///   pre-configured exit node
+    fn set_exit_routes(&mut self, pubkey: Option<PublicKey>) -> Result<(), NordVpnLiteError> {
+        if let Some(ExitNodeConfig { endpoint, dns, .. }) = self.requested_exit_node.as_ref() {
+            if pubkey.is_none_or(|pubkey| endpoint.public_key == pubkey) {
+                self.interface_config_provider
+                    .set_exit_routes(&endpoint.address, dns)
+                    .inspect_err(|e| {
+                        error!("Failed to set routes for exit routing with error '{e:?}'")
+                    })?;
+                self.requested_exit_node = None;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl TelioTaskCmd {
@@ -328,23 +350,18 @@ impl TelioTaskCmd {
                 }
                 Ok(TelioTaskOutcome::Continue)
             }
-            TelioTaskCmd::SetExitRoutes(pubkey) => {
-                if let Some(ExitNodeConfig { endpoint, dns, .. }) = ctx.requested_exit_node.as_ref()
-                {
-                    if endpoint.public_key == pubkey {
-                        ctx.interface_config_provider
-                            .set_exit_routes(&endpoint.address, dns)
-                            .inspect_err(|e| {
-                                error!("Failed to set routes for exit routing with error '{e:?}'")
-                            })?;
-                        ctx.requested_exit_node = None;
-                    }
-                }
-                Ok(TelioTaskOutcome::Continue)
-            }
+            TelioTaskCmd::SetExitRoutes(pubkey) => ctx
+                .set_exit_routes(Some(pubkey))
+                .map(|_| TelioTaskOutcome::Continue),
             TelioTaskCmd::ConnectToExitNode(exit_node) => {
-                // Routes are set by SetExitRoutes once libtelio reports the node connected
-                if ctx.connect_exit_node(exit_node.clone())? {
+                // Without the killswitch, routes are set by SetExitRoutes once libtelio
+                // reports the node connected. With it, routes go up right away (even if the
+                // connection request failed) so traffic never leaks outside the tunnel.
+                let connected = ctx.connect_exit_node(exit_node.clone())?;
+                if ctx.config.killswitch {
+                    ctx.requested_exit_node = Some(exit_node);
+                    ctx.set_exit_routes(None)?;
+                } else if connected {
                     ctx.requested_exit_node = Some(exit_node);
                 }
                 Ok(TelioTaskOutcome::Continue)
